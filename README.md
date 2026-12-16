@@ -489,6 +489,48 @@ Client muss den Stand neu laden und den Upload wiederholen. Ein leerer
 
 Checkout ist exklusiv pro Teil/Baugruppe. Das Checkout-Manifest enthaelt Root-Datei, referenzierte Revisionen, relative Pfade, Hashes und Download-URLs. Der Check-in erzeugt nur fuer modellrelevante FCStd-Aenderungen neue unveraenderliche Revisionen; reine FreeCAD-Speicherartefakte wie `GuiDocument.xml`, `ShapeAppearance*`, `LastModified*`, `PLMRevision`, lokale Checkout-Pfade in BOM-/XML-Attributen und winziges Placement-Floating-Point-Rauschen werden durch die technische Signatur ignoriert.
 
+### Projektdateien im Checkout
+
+Jeder neue Checkout pinnt alle beim Anlegen aktiven Projektdateien in ihrer
+jeweils hoechsten Version, unabhaengig vom expliziten oder automatisch
+ermittelten Projektstand. Das Manifest fuehrt sie zusaetzlich zu `files` in
+`documents` (Felder `path`, `document_id`, `version_id`, `version_number`,
+`filename`, `sha256`, `size_bytes`, `download_url`) und setzt
+`documents_pinned: true`. Die Liste ist nach `path` sortiert; eine leere Liste
+bei neuen Checkouts ist ein gueltiger Zustand. Altcheckouts haben
+`documents_pinned: false` und keine nachtraeglich erfundene Baseline.
+
+Fuer Projektdateien im Checkout ist mindestens Addon **0.1.16** erforderlich
+(bei älteren Ständen Addon aktualisieren und FreeCAD neu starten).
+
+- Projektdateien liegen direkt im gemeinsamen `files/`-Namensraum des
+  Checkouts, nicht unter `Dokumente/`. Revisions- und Dokumentpfade duerfen
+  sich weder gleichen noch als Datei-/Verzeichnis-Praefix ueberschneiden;
+  verglichen wird Unicode-NFC und ohne Groß-/Kleinschreibung. Kollisionen
+  lehnen Checkout bzw. `files/add` mit HTTP `409` ab, ohne Teilanlage.
+- Ein Checkout-Manifest pinnt hoechstens 10.000 Projektdateien mit insgesamt
+  hoechstens 2 GiB `size_bytes`; darueber wird der Checkout mit `409`
+  abgelehnt statt Dateien still auszulassen.
+- Spaetere Uploads, neue Versionen oder Archivierungen aendern bestehende
+  Checkouts nicht. Ein gepinnter Download bleibt auch nach Archivierung
+  verfuegbar. Projektdateien werden nicht ueber `files/remove` entfernt;
+  Loeschungen werden nicht synchronisiert.
+- Dokumentuploads nutzen weiterhin `POST /api/projects/<id>/documents/` und
+  sind keine Transaktion mit dem CAD-Check-in. Der Dokument-POST braucht
+  Scope `write` und das bestehende Upload-Recht; Manifest und Downloads
+  brauchen `read`, Checkout-Erzeugung `checkout`. Fuer den gesamten Ablauf
+  sind daher `read`, `write` und `checkout` noetig.
+- Der beim Check-in erzeugte Projektstand uebernimmt gegebenenfalls die
+  Dokumentversionen des Ausgangsstands, nicht die gerade hochgeladenen
+  Dateien. Ohne Ausgangsstand werden keine Dokument-Pins ergaenzt.
+- Draft-ShapeString-Schriften werden nicht automatisch umgeschrieben. Im
+  FreeCAD-Eigenschaftseditor `FontFile` relativ zur jeweiligen FCStd setzen,
+  z. B. `./fonts/Logo.ttf` fuer `files/Modell.FCStd` und
+  `files/fonts/Logo.ttf` oder `../fonts/Logo.ttf` aus einem Unterordner.
+  Existenz und Lizenz der Schrift prueft der Nutzer; das PLM installiert
+  keine Schriften.
+
+
 ## FreeCADCmd
 
 Exportjobs werden mit `FREECADCMD_COMMAND` ausgefuehrt. Das Docker-Worker-Image enthaelt FreeCAD 1.1.1 aus dem offiziellen x86_64-AppImage; Version und SHA-256 sind im Dockerfile fest gepinnt. Ohne eigene Einstellung versucht das PLM zuerst `FreeCADCmd` und faellt auf lokalen Installationen auf Flatpak `org.freecad.FreeCAD` mit `--command=FreeCADCmd` und `/tmp`-Freigabe zurueck, wenn Flatpak vorhanden ist.

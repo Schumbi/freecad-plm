@@ -234,6 +234,10 @@ def add_manifest_download_urls(manifest, request):
         item["download_url"] = request.build_absolute_uri(
             reverse("plm:api_revision_file", args=[item["revision_id"]])
         )
+    for item in manifest.get("documents", []):
+        item["download_url"] = request.build_absolute_uri(
+            reverse("plm:api_project_document_file", args=[item["version_id"]])
+        )
     return manifest
 
 

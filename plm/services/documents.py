@@ -6,17 +6,47 @@ from django.core.files.base import ContentFile
 from django.db import transaction
 
 from ..fcstd import setting_int
-from ..models import ProjectDocument, ProjectDocumentVersion, ProjectSnapshotDocument
+from ..models import (
+    AuditEvent,
+    ProjectDocument,
+    ProjectDocumentVersion,
+    ProjectSnapshotDocument,
+)
 from .common import safe_snapshot_path
 
 
 def clean_document_path(path):
-    path = safe_snapshot_path(path)
-    if len(path) > 500 or path in {".", ""} or path.endswith("/"):
+    raw = str(path)
+    posix_raw = raw.replace("\\", "/")
+    if posix_raw.endswith("/"):
         raise ValidationError("Ungültiger Dokumentpfad.")
-    if len(PurePosixPath(path).name) > 255:
-        raise ValidationError("Der Dateiname darf höchstens 255 Zeichen lang sein.")
+    if any(part in {".", ".."} for part in posix_raw.split("/")):
+        raise ValidationError("Ungültiger Dokumentpfad.")
+    path = safe_snapshot_path(raw)
+    if len(path) > 500 or path in {".", ""}:
+        raise ValidationError("Ungültiger Dokumentpfad.")
+    parts = PurePosixPath(path).parts
+    if not parts or any(not part for part in parts):
+        raise ValidationError("Ungültiger Dokumentpfad.")
+    if any(len(part) > 255 for part in parts):
+        raise ValidationError("Jedes Pfadsegment darf höchstens 255 Zeichen lang sein.")
     return path
+
+
+def record_document_upload_audit(project, document, version, actor, created):
+    AuditEvent.objects.create(
+        actor=actor,
+        action=AuditEvent.Action.PROJECT_DOCUMENT_UPLOADED,
+        object_repr=f"{document.path} v{version.number}"[:255],
+        metadata={
+            "project_id": project.id,
+            "document_id": document.id,
+            "version_id": version.id,
+            "version_number": version.number,
+            "path": document.path,
+            "created": created,
+        },
+    )
 
 
 @transaction.atomic
@@ -38,6 +68,7 @@ def upload_document(project, path, uploaded_file, actor, note=""):
         if document.is_archived:
             document.is_archived = False
             document.save(update_fields=["is_archived", "updated_at"])
+        record_document_upload_audit(project, document, latest, actor, False)
         return latest, False
     filename = PurePosixPath(path).name
     version = ProjectDocumentVersion(document=document, number=(latest.number + 1 if latest else 1),
@@ -51,6 +82,7 @@ def upload_document(project, path, uploaded_file, actor, note=""):
     if document.is_archived:
         document.is_archived = False
         document.save(update_fields=["is_archived", "updated_at"])
+    record_document_upload_audit(project, document, version, actor, True)
     return version, True
 
 

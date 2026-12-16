@@ -1,13 +1,24 @@
+import unicodedata
 from pathlib import PurePosixPath
 
 from django.core.exceptions import ValidationError
+from django.core.files.storage import default_storage
 from django.db import transaction
+from django.db.models import OuterRef, Subquery
 from django.utils import timezone
 
 from ..derivatives import prepare_revision_derivatives
 from ..cad_files import validate_project_file_upload
-from ..models import AuditEvent, Checkout, CheckoutFileAddition
+from ..models import (
+    AuditEvent,
+    Checkout,
+    CheckoutDocument,
+    CheckoutFileAddition,
+    ProjectDocument,
+    ProjectDocumentVersion,
+)
 from .common import safe_snapshot_path
+from .documents import clean_document_path
 from .manifests import (
     manifest_entries_by_path,
     manifest_entries_for_checkout,
@@ -18,6 +29,95 @@ from .snapshots import (
     create_snapshot_from_checkout_revisions,
     snapshot_entry_for_revision,
 )
+
+
+CHECKOUT_DOCUMENT_LIMIT = 10_000
+CHECKOUT_DOCUMENT_TOTAL_BYTES_LIMIT = 2 * 1024 * 1024 * 1024
+
+
+def collision_key(path):
+    return tuple(
+        unicodedata.normalize("NFC", part).casefold()
+        for part in PurePosixPath(str(path)).parts
+    )
+
+
+def path_prefix_collisions(paths):
+    grouped = {}
+    for path in paths:
+        grouped.setdefault(collision_key(path), []).append(path)
+    collisions = []
+    for group in grouped.values():
+        if len(group) > 1:
+            collisions.extend(group)
+    for key, group in grouped.items():
+        for index in range(1, len(key)):
+            other = grouped.get(key[:index])
+            if other:
+                collisions.extend(other)
+                collisions.extend(group)
+                break
+    return sorted(set(collisions))
+
+
+def _latest_version_field(field):
+    return Subquery(
+        ProjectDocumentVersion.objects.filter(document=OuterRef("pk"))
+        .order_by("-number")
+        .values(field)[:1]
+    )
+
+
+def active_document_pins(project):
+    """Pin every active document at its highest version in one query."""
+    documents = list(
+        ProjectDocument.objects.filter(project=project, is_archived=False)
+        .annotate(
+            latest_version_id=_latest_version_field("id"),
+            latest_version_number=_latest_version_field("number"),
+            latest_filename=_latest_version_field("filename"),
+            latest_sha256=_latest_version_field("sha256"),
+            latest_size=_latest_version_field("size"),
+            latest_file=_latest_version_field("file"),
+        )
+        .order_by("path")
+    )
+    pins = []
+    for document in documents:
+        if document.latest_version_id is None:
+            raise ValidationError(
+                f"Aktive Projektdatei ohne Version: {document.path}. "
+                "Der Checkout wurde nicht angelegt."
+            )
+        clean_document_path(document.path)
+        if not document.latest_file or not default_storage.exists(document.latest_file):
+            raise ValidationError(
+                f"Datei der Projektdatei fehlt im Speicher: {document.path}."
+            )
+        pins.append(
+            {
+                "path": document.path,
+                "document_id": document.id,
+                "version_id": document.latest_version_id,
+                "version_number": document.latest_version_number,
+                "filename": document.latest_filename,
+                "sha256": document.latest_sha256,
+                "size_bytes": document.latest_size,
+                "file": document.latest_file,
+            }
+        )
+    if len(pins) > CHECKOUT_DOCUMENT_LIMIT:
+        raise ValidationError(
+            "Der Checkout enthält zu viele Projektdateien "
+            f"(mehr als {CHECKOUT_DOCUMENT_LIMIT}). Der Checkout wurde nicht angelegt."
+        )
+    total_bytes = sum(pin["size_bytes"] or 0 for pin in pins)
+    if total_bytes > CHECKOUT_DOCUMENT_TOTAL_BYTES_LIMIT:
+        raise ValidationError(
+            "Die gepinnten Projektdateien überschreiten 2 GiB. "
+            "Der Checkout wurde nicht angelegt."
+        )
+    return pins
 
 
 def validate_checkin_upload(uploaded_file):
@@ -40,13 +140,32 @@ def create_checkout(base_revision, checked_out_by, snapshot=None, workspace_hint
         root_entry = snapshot_entry_for_revision(base_revision)
         if root_entry is not None:
             snapshot = root_entry.snapshot
-    manifest_entries_for_revision(base_revision, snapshot=snapshot)
+    entries = manifest_entries_for_revision(base_revision, snapshot=snapshot)
+    pins = active_document_pins(part.project)
+    revision_paths = [entry["path"] for entry in entries]
+    collisions = path_prefix_collisions(revision_paths + [pin["path"] for pin in pins])
+    if collisions:
+        raise ValidationError(
+            "Projektdatei kollidiert mit Checkout-Pfad: "
+            f"{', '.join(collisions)}. Der Checkout wurde nicht angelegt."
+        )
     checkout = Checkout.objects.create(
         part=part,
         base_revision=base_revision,
         snapshot=snapshot,
         checked_out_by=checked_out_by,
         workspace_hint=workspace_hint.strip(),
+        documents_pinned=True,
+    )
+    CheckoutDocument.objects.bulk_create(
+        [
+            CheckoutDocument(
+                checkout=checkout,
+                version_id=pin["version_id"],
+                path=pin["path"],
+            )
+            for pin in pins
+        ]
     )
     AuditEvent.objects.create(
         actor=checked_out_by,
@@ -58,6 +177,8 @@ def create_checkout(base_revision, checked_out_by, snapshot=None, workspace_hint
             "base_revision_id": base_revision.id,
             "base_revision_code": base_revision.revision_code,
             "snapshot_id": snapshot.id if snapshot else None,
+            "documents_pinned": True,
+            "document_count": len(pins),
         },
     )
     return checkout
@@ -117,8 +238,14 @@ def add_checkout_file(checkout, revision, actor):
         filename = PurePosixPath(revision.original_filename).name
         path = safe_snapshot_path(str(root_dir / filename))
 
-    if any(entry["path"] == path for entry in current_entries):
-        raise ValidationError("Der Dateipfad ist bereits im Checkout enthalten.")
+    existing_paths = [entry["path"] for entry in current_entries]
+    existing_paths.extend(checkout.documents.values_list("path", flat=True))
+    collisions = path_prefix_collisions(existing_paths + [path])
+    if collisions:
+        raise ValidationError(
+            "Projektdatei kollidiert mit Checkout-Pfad: "
+            f"{', '.join(collisions)}."
+        )
 
     addition = CheckoutFileAddition.objects.create(
         checkout=checkout,
@@ -145,6 +272,8 @@ def remove_checkout_file(checkout, path, actor):
         raise ValidationError("Nur aus aktiven Checkouts koennen Teile entfernt werden.")
 
     path = safe_snapshot_path(path.strip())
+    if checkout.documents.filter(path=path).exists():
+        raise ValidationError("Projektdateien können nicht aus dem Checkout entfernt werden.")
     entries_by_path = {
         entry["path"]: entry for entry in manifest_entries_for_checkout(checkout)
     }

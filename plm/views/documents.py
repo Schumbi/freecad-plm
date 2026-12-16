@@ -115,7 +115,7 @@ def project_document_state(request, document_id):
                 transaction.on_commit(lambda: [storage.delete(name) for storage, name in files if not ProjectDocumentVersion.objects.filter(file=name).exists()])
             messages.success(request, "Projektdatei und ihre Versionen wurden gelöscht.")
         except ProtectedError:
-            messages.error(request, "Die Datei wird in einem Projekt-Snapshot verwendet und kann nicht gelöscht werden. Sie kann archiviert werden.")
+            messages.error(request, "Die Datei wird in einem Projekt-Snapshot oder einem aktiven Checkout verwendet und kann nicht gelöscht werden. Sie kann archiviert werden.")
     return redirect("plm:project_documents", project_id=document.project_id)
 
 

@@ -777,6 +777,7 @@ class Checkout(TimeStampedModel):
     )
     workspace_hint = models.CharField(max_length=500, blank=True)
     removed_paths = models.JSONField(default=list, blank=True)
+    documents_pinned = models.BooleanField(default=False)
     completed_revision = models.ForeignKey(
         Revision,
         on_delete=models.PROTECT,
@@ -829,6 +830,36 @@ class CheckoutFileAddition(TimeStampedModel):
 
     def __str__(self):
         return f"{self.checkout_id} {self.path} -> {self.revision}"
+
+
+class CheckoutDocument(TimeStampedModel):
+    checkout = models.ForeignKey(
+        Checkout,
+        on_delete=models.CASCADE,
+        related_name="documents",
+    )
+    version = models.ForeignKey(
+        "ProjectDocumentVersion",
+        on_delete=models.PROTECT,
+        related_name="checkout_pins",
+    )
+    path = models.CharField(max_length=500)
+
+    class Meta:
+        ordering = ["path"]
+        constraints = [
+            models.UniqueConstraint(
+                fields=["checkout", "path"],
+                name="unique_document_path_per_checkout",
+            ),
+            models.UniqueConstraint(
+                fields=["checkout", "version"],
+                name="unique_document_version_per_checkout",
+            ),
+        ]
+
+    def __str__(self):
+        return f"{self.checkout_id} {self.path} -> {self.version}"
 
 
 class Annotation(TimeStampedModel):
@@ -1031,6 +1062,7 @@ class AuditEvent(models.Model):
         REVISION_OBSOLETED = "revision_obsoleted", "Revision obsolet gesetzt"
         REVISION_DOWNLOADED = "revision_downloaded", "Revision heruntergeladen"
         REVISION_NOTES_UPDATED = "revision_notes_updated", "Revisionsnotiz geändert"
+        PROJECT_DOCUMENT_UPLOADED = "project_document_uploaded", "Projektdatei hochgeladen"
         PROJECT_SNAPSHOT_CREATED = "project_snapshot_created", "Projektstand angelegt"
         EXPORT_JOB_CREATED = "export_job_created", "Exportjob angelegt"
         EXPORT_JOB_FAILED = "export_job_failed", "Exportjob fehlgeschlagen"

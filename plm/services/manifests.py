@@ -109,6 +109,21 @@ def revision_manifest(revision, snapshot=None):
     }
 
 
+def checkout_documents_payload(checkout):
+    return [
+        {
+            "path": pinned.path,
+            "document_id": pinned.version.document_id,
+            "version_id": pinned.version_id,
+            "version_number": pinned.version.number,
+            "filename": pinned.version.filename,
+            "sha256": pinned.version.sha256.lower(),
+            "size_bytes": pinned.version.size,
+        }
+        for pinned in checkout.documents.select_related("version").order_by("path")
+    ]
+
+
 def checkout_manifest(checkout):
     entries = manifest_entries_for_checkout(checkout)
     return {
@@ -144,6 +159,8 @@ def checkout_manifest(checkout):
             checkout.added_files.order_by("path").values_list("path", flat=True)
         ),
         "files": [manifest_file_payload(entry) for entry in entries],
+        "documents_pinned": checkout.documents_pinned,
+        "documents": checkout_documents_payload(checkout),
     }
 
 

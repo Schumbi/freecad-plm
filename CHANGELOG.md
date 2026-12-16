@@ -5,6 +5,15 @@ dokumentiert.
 
 ## [Unreleased] - 2026-11-14
 
+- **Projektdateien im Checkout:** Neue Checkouts pinnen alle aktiven
+  Projektdateien in ihrer hoechsten Version (`documents`/`documents_pinned` im
+  Manifest) und laden sie ueber die bestehende Dokument-API herunter. Spaetere
+  Uploads oder Archivierungen aendern den Checkout nicht; Revisions- und
+  Dokumentpfade teilen sich `files/` und werden auf Gleichheit, Praefix,
+  Unicode-NFC und Groß-/Kleinschreibung geprueft. Grenzen: 10.000 Dokumente
+  und 2 GiB je Checkout-Manifest. Dokument-POSTs erzeugen ein Audit-Event mit
+  `created`-Kennzeichen. Migration `0043_checkout_documents`; Addon ab 0.1.16.
+
 - **GLB-Vorschau:** Der Worker erzeugt zusätzlich zum 3MF ein binäres GLB
   (Positionen/Indizes, Farbe je Solid). Der Viewer lädt GLB bevorzugt und
   berechnet Normals im Client. Messung am 4,4-MB-3MF: Parsing 4,6 s → 0,08 s,

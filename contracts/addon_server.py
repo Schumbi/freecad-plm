@@ -42,6 +42,47 @@ class AddonServerContracts(PrintProjectFixture, LiveServerTestCase):
         self.assertEqual(updated["main_part_id"], part_id)
         self.assertEqual(self.api.get_project(self.project.pk)["main_part_id"], part_id)
 
+    def test_checkout_manifest_pins_documents_and_stays_stable(self):
+        self.token.scopes.append(ApiToken.Scope.CHECKOUT)
+        self.token.save()
+        source = self.local / "Logo.ttf"
+        source.write_bytes(b"font contract v1")
+        uploaded = self.api.upload_project_document(
+            self.project.pk, source, "fonts/Logo.ttf"
+        )
+        self.assertTrue(uploaded["created"])
+        version = uploaded["version"]
+
+        created = self.api.checkout_revision(self.revision.pk)
+        manifest = created["manifest"]
+        self.assertTrue(manifest["documents_pinned"])
+        self.assertEqual(len(manifest["documents"]), 1)
+        pinned = manifest["documents"][0]
+        self.assertEqual(pinned["path"], "fonts/Logo.ttf")
+        self.assertEqual(pinned["document_id"], uploaded["document"]["id"])
+        self.assertEqual(pinned["version_id"], version["id"])
+        self.assertEqual(pinned["version_number"], version["number"])
+        self.assertEqual(pinned["filename"], "Logo.ttf")
+        self.assertEqual(pinned["sha256"], version["sha256"])
+        self.assertEqual(pinned["size_bytes"], source.stat().st_size)
+        self.assertTrue(pinned["download_url"].startswith(self.live_server_url))
+
+        target = self.local / "downloaded-Logo.ttf"
+        self.api.download_project_document(pinned["version_id"], target, pinned["sha256"])
+        self.assertEqual(target.read_bytes(), source.read_bytes())
+
+        newer = self.local / "Logo-v2.ttf"
+        newer.write_bytes(b"font contract v2")
+        second = self.api.upload_project_document(
+            self.project.pk, newer, "fonts/Logo.ttf"
+        )
+        self.assertTrue(second["created"])
+        reloaded = self.api.get_checkout_manifest(created["checkout"]["id"])
+        self.assertEqual(
+            reloaded["manifest"]["documents"][0]["version_id"], version["id"]
+        )
+        self.assertEqual(reloaded["manifest"]["documents"][0]["sha256"], version["sha256"])
+
     def test_project_folders_and_document_roundtrip(self):
         from django.contrib.auth.models import Group
         from plm.permissions import ROLE_ADMIN

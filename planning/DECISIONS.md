@@ -367,3 +367,32 @@ Grund:
   daher getrennte Systeme.
 
 Status: entschieden.
+
+## 2026-12-16: Projektdateien werden beim Checkout versionsfest mitgeführt
+
+Entscheidung: Jeder neue Checkout pinnt alle aktuell aktiven Projektdateien
+unabhängig vom ausgewählten oder inferierten Projektstand und liefert sie im
+eigenen Manifestfeld aus. Beim Check-in können Nutzer neue und geänderte
+Projektdateien einzeln zum Upload auswählen.
+
+Regeln:
+
+- Dokument- und Revisionspfade teilen sich den Checkout-Namensraum; bei
+  Kollision wird der Checkout beziehungsweise das Hinzufügen abgelehnt.
+- Dokumentversionen werden vor dem CAD-Check-in über die bestehende
+  Dokument-API hochgeladen; Teilübertragungen sind möglich und werden
+  ausdrücklich angezeigt. Löschungen werden nicht synchronisiert.
+- Alte Checkouts erhalten keine nachträglich erfundene Dokument-Baseline.
+  Draft-ShapeString-Fontpfade setzt der Nutzer relativ zur FCStd selbst;
+  Fontconfig und TechDraw-Schriftfamilien bleiben außerhalb des Umfangs.
+- Bestehende Snapshot-Dokumentsemantik bleibt unverändert.
+
+Grund:
+
+- Feste Versionen machen den Checkout unabhängig von späteren
+  Projektdateiänderungen reproduzierbar.
+- Die bestehende Upload-API und explizite Auswahl begrenzen Komplexität und
+  vermeiden ungewollte Übertragungen.
+
+Status: entschieden. Einzelheiten und Arbeitspakete stehen in
+`planning/PROJECT_DOCUMENTS_CHECKOUT_PLAN.md`.
