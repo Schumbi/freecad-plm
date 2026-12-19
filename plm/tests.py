@@ -5421,6 +5421,50 @@ class AddonApiWorkflowTests(TestCase):
         self.assertEqual(checkout.completed_revision, revision)
         self.assertEqual(revision.notes, "Geometrie angepasst.")
 
+    def test_checkin_normalizes_plm_revision_for_older_base_revision(self):
+        self.authorize_token([ApiToken.Scope.CHECKOUT])
+        base_revision = create_revision_from_upload(
+            self.part,
+            make_zip_upload(),
+            self.user,
+        )
+        create_revision_from_upload(
+            self.part,
+            fcstd_upload_from_bytes(
+                fcstd_with_plm_revision(make_fcstd_bytes("Neuer Serverstand"), "R0002"),
+                name="part.FCStd",
+            ),
+            self.user,
+        )
+        checkout_response = self.post_json(
+            reverse("plm:api_revision_checkout", args=[base_revision.id]),
+            {},
+        )
+        checkout_id = checkout_response.json()["checkout"]["id"]
+        updated_data = fcstd_with_plm_revision(
+            make_fcstd_bytes("Updated Part"),
+            "R0002",
+        )
+
+        response = self.client.post(
+            reverse("plm:api_checkout_checkin", args=[checkout_id]),
+            {
+                "file": SimpleUploadedFile("updated.FCStd", updated_data),
+                "change_summary": "Aeltere Basis aktualisiert.",
+            },
+        )
+
+        self.assertEqual(response.status_code, 201, response.content)
+        checkout = Checkout.objects.get(id=checkout_id)
+        revision = Revision.objects.get(part=self.part, revision_code="R0003")
+        self.assertEqual(checkout.status, Checkout.Status.COMPLETED)
+        self.assertEqual(checkout.completed_revision, revision)
+        stored = validate_fcstd_upload(revision.file)
+        self.assertEqual(
+            stored["freecad_document"]["properties"]["PLMRevision"],
+            "R0003",
+        )
+
     def test_checkin_queues_derivative_jobs_for_new_revision(self):
         self.authorize_token([ApiToken.Scope.CHECKOUT])
         create_revision_from_upload(self.part, make_zip_upload(), self.user)
@@ -5605,6 +5649,68 @@ class AddonApiWorkflowTests(TestCase):
         self.assertEqual(created_revision.part.name, "Box")
         self.assertEqual(created_revision.revision_code, "R0002")
         self.assertEqual(created_revision.notes, "Box angepasst.")
+
+    def test_multi_file_checkin_normalizes_plm_revision_for_pinned_referenced_file(self):
+        self.authorize_token([ApiToken.Scope.READ, ApiToken.Scope.CHECKOUT])
+        snapshot = import_project_snapshot(
+            self.project,
+            make_project_zip_upload(),
+            self.user,
+            name="Arbeitsstand",
+        )
+        root_revision = Revision.objects.get(part__name="Druck")
+        box_revision = Revision.objects.get(part__name="Box")
+        checkout_response = self.post_json(
+            reverse("plm:api_revision_checkout", args=[root_revision.id]),
+            {"snapshot_id": snapshot.id},
+        )
+        checkout_id = checkout_response.json()["checkout"]["id"]
+        create_revision_from_upload(
+            box_revision.part,
+            fcstd_upload_from_bytes(
+                fcstd_with_plm_revision(
+                    make_fcstd_bytes("Box neuer Serverstand", xlinks=[("Chip.FCStd", "VarSet")]),
+                    "R0002",
+                ),
+                name="Box.FCStd",
+            ),
+            self.user,
+        )
+        updated_box = fcstd_with_plm_revision(
+            make_fcstd_bytes("Box geaendert", xlinks=[("Chip.FCStd", "VarSet")]),
+            "R0002",
+        )
+        metadata = [
+            {
+                "field": "file_0",
+                "path": "Box.FCStd",
+                "revision_id": box_revision.id,
+                "base_sha256": box_revision.sha256,
+                "sha256": sha256(updated_box).hexdigest(),
+                "is_root": False,
+            }
+        ]
+
+        response = self.client.post(
+            reverse("plm:api_checkout_checkin", args=[checkout_id]),
+            {
+                "files_metadata": json.dumps(metadata),
+                "file_0": SimpleUploadedFile("Box.FCStd", updated_box),
+                "change_summary": "Box angepasst.",
+            },
+        )
+
+        self.assertEqual(response.status_code, 201, response.content)
+        revision = Revision.objects.get(part=box_revision.part, revision_code="R0003")
+        self.assertEqual(
+            response.json()["revisions"][0]["revision"]["id"],
+            revision.id,
+        )
+        stored = validate_fcstd_upload(revision.file)
+        self.assertEqual(
+            stored["freecad_document"]["properties"]["PLMRevision"],
+            "R0003",
+        )
 
     def test_multi_file_checkin_can_update_root_and_referenced_file(self):
         self.authorize_token([ApiToken.Scope.READ, ApiToken.Scope.CHECKOUT])

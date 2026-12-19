@@ -381,6 +381,7 @@ def checkin_checkout(checkout, uploaded_file, actor, notes=""):
         uploaded_file=uploaded_file,
         created_by=actor,
         notes=notes,
+        normalize_plm_revision=True,
         _validated_metadata=validated,
     )
     complete_checkout(
@@ -464,6 +465,7 @@ def checkin_checkout_files(checkout, files_metadata, uploaded_files, actor, note
             uploaded_file=uploaded_file,
             created_by=actor,
             notes=notes,
+            normalize_plm_revision=True,
             _validated_metadata=validated,
         )
         revision_entry = {
